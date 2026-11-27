@@ -11,9 +11,9 @@ final class UsageService: ObservableObject {
 
     init() {
         config = KeychainStore.load() ?? Self.migrateLegacyConfigIfNeeded()
-        if config == nil {
-            snapshot.errorState = .needsConfig
-        }
+        // Without this, the dashboard opens before the first fetch while the state is still
+        // the default `.needsConfig`, and pops the setup sheet even though a config exists.
+        snapshot.errorState = config == nil ? .needsConfig : .none
     }
 
     func start() {

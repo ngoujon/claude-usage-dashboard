@@ -4,6 +4,7 @@ struct DashboardView: View {
     @ObservedObject var usageService: UsageService
     @ObservedObject var urlMonitor: URLMonitor
     @ObservedObject var tokenMonitor: TokenMonitor
+    @StateObject private var storageMonitor = StorageMonitor()
     @State private var showingSetup = false
     @State private var isRefreshing = false
     // Remembered across launches; closed by default so the projection column stays visible.
@@ -143,6 +144,7 @@ struct DashboardView: View {
                                 KPIRow(title: "Fable", limit: fable, showingResetAndProjection: !isURLSidebarVisible)
                             }
                             TokenRow(snapshot: tokenMonitor.snapshot, showingResetAndProjection: !isURLSidebarVisible)
+                            systemRows
                         }
                     }
                     .padding(.horizontal, 16)
@@ -151,6 +153,50 @@ struct DashboardView: View {
                 }
             }
             .padding(.bottom, 16)
+        }
+    }
+
+    @ViewBuilder
+    private var systemRows: some View {
+        let compact = !isURLSidebarVisible
+        if let cpu = storageMonitor.cpuPercent {
+            SystemMetricRow(
+                title: "CPU",
+                subtitle: "\(ProcessInfo.processInfo.activeProcessorCount) cœurs",
+                percent: cpu,
+                thresholds: (60, 85),
+                badgeIcon: "cpu.fill",
+                badgeText: "\(Int((100 - cpu).rounded()))% libre",
+                detailText: "moy. sur 2 s",
+                helpText: "Part de tous les cœurs occupée sur les 2 dernières secondes",
+                showingResetAndProjection: compact
+            )
+        }
+        if let memory = storageMonitor.memory {
+            SystemMetricRow(
+                title: "RAM",
+                subtitle: "mémoire vive",
+                percent: memory.usedPercent,
+                thresholds: (75, 90),
+                badgeIcon: "memorychip.fill",
+                badgeText: "\(MemorySnapshot.formatBytes(max(memory.totalBytes - memory.usedBytes, 0))) libres",
+                detailText: "\(MemorySnapshot.formatBytes(memory.usedBytes)) / \(MemorySnapshot.formatBytes(memory.totalBytes))",
+                helpText: "Mémoire utilisée (apps + système + compressée), comme le Moniteur d'activité",
+                showingResetAndProjection: compact
+            )
+        }
+        if let storage = storageMonitor.snapshot {
+            SystemMetricRow(
+                title: "Stockage",
+                subtitle: "disque système",
+                percent: storage.usedPercent,
+                thresholds: (75, 90),
+                badgeIcon: "internaldrive.fill",
+                badgeText: "\(StorageSnapshot.formatBytes(storage.availableBytes)) libres",
+                detailText: "\(StorageSnapshot.formatBytes(storage.usedBytes)) / \(StorageSnapshot.formatBytes(storage.totalBytes))",
+                helpText: "\(StorageSnapshot.formatBytes(storage.availableBytes)) disponibles sur \(StorageSnapshot.formatBytes(storage.totalBytes))",
+                showingResetAndProjection: compact
+            )
         }
     }
 
@@ -201,6 +247,7 @@ struct DashboardView: View {
     private func triggerRefresh() {
         guard !isRefreshing else { return }
         isRefreshing = true
+        storageMonitor.refresh()
         Task {
             async let usage: Void = usageService.refresh()
             async let urls: Void = urlMonitor.checkAll()
@@ -507,6 +554,96 @@ private struct TokenRow: View {
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(.white.opacity(0.3))
         }
+    }
+}
+
+/// One machine metric (CPU, RAM, disk): a percentage, a gauge, a badge and a detail line.
+private struct SystemMetricRow: View {
+    let title: String
+    let subtitle: String
+    let percent: Double
+    /// Gauge turns orange from the first value, red from the second.
+    let thresholds: (warning: Double, critical: Double)
+    let badgeIcon: String
+    let badgeText: String
+    let detailText: String
+    let helpText: String
+    let showingResetAndProjection: Bool
+
+    private let progressBarWidth: CGFloat = 110
+
+    private var color: Color {
+        if percent >= thresholds.critical { return .red }
+        if percent >= thresholds.warning { return .orange }
+        return .green
+    }
+
+    var body: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.gray)
+                Text(subtitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+            .lineLimit(1)
+            .frame(width: KPIColumn.title, alignment: .leading)
+
+            HStack(spacing: 8) {
+                Text("\(Int(percent.rounded()))%")
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .frame(width: 80, alignment: .leading)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.1))
+                        .frame(width: progressBarWidth)
+                    Capsule()
+                        .fill(color)
+                        .frame(width: progressBarWidth * min(max(percent, 0) / 100, 1))
+                }
+                .frame(width: progressBarWidth, height: 8)
+                .animation(.easeOut(duration: 0.3), value: percent)
+            }
+            .frame(width: KPIColumn.usage, alignment: .leading)
+
+            HStack(spacing: 5) {
+                Image(systemName: badgeIcon)
+                Text(badgeText)
+            }
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(color.opacity(0.15))
+            .clipShape(Capsule())
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(width: KPIColumn.rhythm, alignment: .leading)
+
+            if showingResetAndProjection {
+                Text(detailText)
+                    .font(.system(size: 16, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.7))
+                    .lineLimit(1)
+                    .frame(width: KPIColumn.reset, alignment: .center)
+                Spacer().frame(width: KPIColumn.projection)
+                Spacer().frame(width: KPIColumn.pause)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .help(helpText)
     }
 }
 
