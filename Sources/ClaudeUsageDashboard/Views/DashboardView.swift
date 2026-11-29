@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// Card layout sized for a 960×540 screen: the three quotas on top, then Tokens,
+/// Système and Health checks. The detailed health-check list slides over the cards.
 struct DashboardView: View {
     @ObservedObject var usageService: UsageService
     @ObservedObject var urlMonitor: URLMonitor
@@ -7,9 +9,9 @@ struct DashboardView: View {
     @StateObject private var storageMonitor = StorageMonitor()
     @State private var showingSetup = false
     @State private var isRefreshing = false
-    // Remembered across launches; closed by default so the projection column stays visible.
+    // Remembered across launches.
     @AppStorage("showingURLSidebar") private var showingURLSidebar = false
-    // Width chosen by dragging the sidebar's left edge, remembered across launches.
+    // Width chosen by dragging the panel's left edge, remembered across launches.
     @AppStorage("urlSidebarWidth") private var urlSidebarWidth: Double = 260
     @State private var sidebarDragStartWidth: Double?
 
@@ -19,22 +21,22 @@ struct DashboardView: View {
         showingURLSidebar && !urlMonitor.urls.isEmpty
     }
 
+    /// The stored width can predate the current range, so it is clamped every time it is read.
+    private var sidebarWidth: Double {
+        min(max(urlSidebarWidth, Self.sidebarWidthRange.lowerBound), Self.sidebarWidthRange.upperBound)
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            // The header sits above everything at full window width so its buttons stay
-            // on screen even when the KPI rows are wider than a small display.
             VStack(spacing: 0) {
                 header
                     .padding(.top, 6)
-                    .padding(.bottom, 6)
-                HStack(spacing: 0) {
+                    .padding(.bottom, 8)
+                ZStack {
                     content
-                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
-                        .clipped()
                     if isURLSidebarVisible {
-                        urlSidebar
-                            .transition(.move(edge: .trailing))
+                        sidebarOverlay
                     }
                 }
             }
@@ -51,6 +53,85 @@ struct DashboardView: View {
         .sheet(isPresented: $showingSetup) {
             SetupSheetView(usageService: usageService, isPresented: $showingSetup)
         }
+    }
+
+    // MARK: - Cards
+
+    private var quotas: [(title: String, limit: LimitDisplay)] {
+        let snapshot = usageService.snapshot
+        return [("Session", snapshot.session), ("Hebdo", snapshot.weekly), ("Fable", snapshot.fable)]
+            .compactMap { item in item.1.map { (item.0, $0) } }
+    }
+
+    private var siteEntries: [SiteEntry] {
+        urlMonitor.urls.map { SiteEntry(url: $0, name: urlMonitor.displayName(for: $0), status: urlMonitor.statuses[$0]) }
+    }
+
+    private var content: some View {
+        GeometryReader { proxy in
+            // Scrolls only as a fallback when the window is smaller than the cards need.
+            ScrollView {
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        if quotas.isEmpty {
+                            emptyState
+                        } else {
+                            ForEach(quotas, id: \.title) { quota in
+                                QuotaCard(title: quota.title, limit: quota.limit)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
+
+                    HStack(spacing: 10) {
+                        TokensCard(snapshot: tokenMonitor.snapshot)
+                        SystemCard(
+                            cpuPercent: storageMonitor.cpuPercent,
+                            memory: storageMonitor.memory,
+                            storage: storageMonitor.snapshot
+                        )
+                        SitesCard(sites: siteEntries) {
+                            showingURLSidebar.toggle()
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
+                .frame(minHeight: proxy.size.height)
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        DashboardCard {
+            VStack(spacing: 16) {
+                Text("Aucune donnée pour l'instant")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                Button("Configurer") { showingSetup = true }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - Health-check panel
+
+    /// The detailed list slides over the cards instead of squeezing them.
+    private var sidebarOverlay: some View {
+        ZStack(alignment: .trailing) {
+            Color.black.opacity(0.5)
+                .contentShape(Rectangle())
+                .onTapGesture { showingURLSidebar = false }
+            urlSidebar
+                .shadow(color: .black.opacity(0.6), radius: 16, x: -4)
+            // Esc closes the panel.
+            Button("") { showingURLSidebar = false }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+        }
+        .transition(.opacity.combined(with: .move(edge: .trailing)))
     }
 
     private var urlSidebar: some View {
@@ -74,6 +155,18 @@ struct DashboardView: View {
                         .background(Color.red)
                         .clipShape(Capsule())
                 }
+                Button {
+                    showingURLSidebar = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .padding(7)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Fermer (Échap)")
             }
             .padding(16)
 
@@ -89,13 +182,13 @@ struct DashboardView: View {
                 .padding(.vertical, 4)
             }
         }
-        .frame(width: urlSidebarWidth)
+        .frame(width: sidebarWidth)
         .frame(maxHeight: .infinity)
-        .background(Color.white.opacity(0.04))
+        .background(Color(white: 0.08))
         .overlay(alignment: .leading) { sidebarResizeHandle }
     }
 
-    /// Thin strip on the sidebar's left edge: drag it to change the width (double-click resets it).
+    /// Thin strip on the panel's left edge: drag it to change the width (double-click resets it).
     private var sidebarResizeHandle: some View {
         ZStack {
             Color.clear.frame(width: 8).contentShape(Rectangle())
@@ -111,7 +204,7 @@ struct DashboardView: View {
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
-                    let start = sidebarDragStartWidth ?? urlSidebarWidth
+                    let start = sidebarDragStartWidth ?? sidebarWidth
                     sidebarDragStartWidth = start
                     let proposed = start - value.translation.width
                     urlSidebarWidth = min(max(proposed, Self.sidebarWidthRange.lowerBound), Self.sidebarWidthRange.upperBound)
@@ -122,83 +215,7 @@ struct DashboardView: View {
         .help("Glisser pour ajuster la largeur · double-clic pour la réinitialiser")
     }
 
-    @ViewBuilder
-    private var content: some View {
-        let hasData = usageService.snapshot.session != nil
-            || usageService.snapshot.weekly != nil
-            || usageService.snapshot.fable != nil
-
-        ScrollView {
-            VStack(spacing: 12) {
-                if hasData {
-                    VStack(spacing: 6) {
-                        KPIHeaderRow(showingResetAndProjection: !isURLSidebarVisible)
-                        VStack(spacing: 10) {
-                            if let session = usageService.snapshot.session {
-                                KPIRow(title: "Session", limit: session, showingResetAndProjection: !isURLSidebarVisible)
-                            }
-                            if let weekly = usageService.snapshot.weekly {
-                                KPIRow(title: "Hebdo", limit: weekly, showingResetAndProjection: !isURLSidebarVisible)
-                            }
-                            if let fable = usageService.snapshot.fable {
-                                KPIRow(title: "Fable", limit: fable, showingResetAndProjection: !isURLSidebarVisible)
-                            }
-                            TokenRow(snapshot: tokenMonitor.snapshot, showingResetAndProjection: !isURLSidebarVisible)
-                            systemRows
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                } else {
-                    emptyState
-                }
-            }
-            .padding(.bottom, 16)
-        }
-    }
-
-    @ViewBuilder
-    private var systemRows: some View {
-        let compact = !isURLSidebarVisible
-        if let cpu = storageMonitor.cpuPercent {
-            SystemMetricRow(
-                title: "CPU",
-                subtitle: "\(ProcessInfo.processInfo.activeProcessorCount) cœurs",
-                percent: cpu,
-                thresholds: (60, 85),
-                badgeIcon: "cpu.fill",
-                badgeText: "\(Int((100 - cpu).rounded()))% libre",
-                detailText: "moy. sur 2 s",
-                helpText: "Part de tous les cœurs occupée sur les 2 dernières secondes",
-                showingResetAndProjection: compact
-            )
-        }
-        if let memory = storageMonitor.memory {
-            SystemMetricRow(
-                title: "RAM",
-                subtitle: "mémoire vive",
-                percent: memory.usedPercent,
-                thresholds: (75, 90),
-                badgeIcon: "memorychip.fill",
-                badgeText: "\(MemorySnapshot.formatBytes(max(memory.totalBytes - memory.usedBytes, 0))) libres",
-                detailText: "\(MemorySnapshot.formatBytes(memory.usedBytes)) / \(MemorySnapshot.formatBytes(memory.totalBytes))",
-                helpText: "Mémoire utilisée (apps + système + compressée), comme le Moniteur d'activité",
-                showingResetAndProjection: compact
-            )
-        }
-        if let storage = storageMonitor.snapshot {
-            SystemMetricRow(
-                title: "Stockage",
-                subtitle: "disque système",
-                percent: storage.usedPercent,
-                thresholds: (75, 90),
-                badgeIcon: "internaldrive.fill",
-                badgeText: "\(StorageSnapshot.formatBytes(storage.availableBytes)) libres",
-                detailText: "\(StorageSnapshot.formatBytes(storage.usedBytes)) / \(StorageSnapshot.formatBytes(storage.totalBytes))",
-                helpText: "\(StorageSnapshot.formatBytes(storage.availableBytes)) disponibles sur \(StorageSnapshot.formatBytes(storage.totalBytes))",
-                showingResetAndProjection: compact
-            )
-        }
-    }
+    // MARK: - Header
 
     private var header: some View {
         HStack(spacing: 16) {
@@ -210,38 +227,11 @@ struct DashboardView: View {
 
             Spacer(minLength: 8)
 
-            if !urlMonitor.urls.isEmpty {
-                urlSidebarToggle
-                    .fixedSize()
-            }
-
             refreshButton
                 .fixedSize()
         }
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity)
-    }
-
-    private var urlSidebarToggle: some View {
-        let downCount = urlMonitor.urls.filter { urlMonitor.statuses[$0]?.isDown == true }.count
-
-        return Button {
-            showingURLSidebar.toggle()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "waveform.path.ecg")
-                Text("\(urlMonitor.urls.count)")
-                    .font(.system(size: 15, weight: .bold))
-            }
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background((downCount == 0 ? Color.green : Color.red).opacity(0.2))
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .help(showingURLSidebar ? "Masquer les health checks" : "Afficher les health checks")
     }
 
     private func triggerRefresh() {
@@ -291,52 +281,93 @@ struct DashboardView: View {
             }
         }
     }
+}
 
-    private var emptyState: some View {
-        VStack(spacing: 16) {
-            Text("Aucune donnée pour l'instant")
-                .foregroundStyle(.white)
-            Button("Configurer") { showingSetup = true }
-        }
-        .padding(.top, 60)
+// MARK: - Building blocks
+
+/// Rounded tile every block of the dashboard sits in.
+private struct DashboardCard<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
     }
-}
-
-private enum KPIColumn {
-    static let title: CGFloat = 100
-    static let usage: CGFloat = 80 + 8 + 110
-    static let rhythm: CGFloat = 150
-    static let reset: CGFloat = 230
-    static let projection: CGFloat = 85
-    static let pause: CGFloat = 90
-}
-
-private struct KPIHeaderRow: View {
-    let showingResetAndProjection: Bool
 
     var body: some View {
-        HStack(spacing: 16) {
-            Text("").frame(width: KPIColumn.title, alignment: .leading)
-            Text("Utilisation").frame(width: KPIColumn.usage, alignment: .center)
-            Text("Rythme").frame(width: KPIColumn.rhythm, alignment: .center)
-            if showingResetAndProjection {
-                Text("Reset").frame(width: KPIColumn.reset, alignment: .center)
-                Text("Projection").frame(width: KPIColumn.projection, alignment: .center)
-                Text("Pause").frame(width: KPIColumn.pause, alignment: .center)
-            }
-            Spacer(minLength: 0)
-        }
-        .font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(.white.opacity(0.4))
-        .textCase(.uppercase)
-        .padding(.horizontal, 16)
+        content
+            .padding(14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color.white.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 }
 
-private struct KPIRow: View {
+private struct CardTitle: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(.gray)
+            .lineLimit(1)
+    }
+}
+
+/// Small uppercase caption above a figure (same style as the former column headers).
+private struct FieldLabel: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.4))
+            .textCase(.uppercase)
+            .lineLimit(1)
+    }
+}
+
+/// Horizontal gauge: the track is a faint step of the fill's own color, and an optional
+/// white tick marks a reference point (where usage should be at this point of the period).
+private struct Meter: View {
+    let percent: Double
+    let color: Color
+    var marker: Double?
+    var height: CGFloat = 10
+
+    private static func fraction(_ value: Double) -> CGFloat {
+        CGFloat(min(max(value, 0), 100) / 100)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(color.opacity(0.2))
+                Capsule()
+                    .fill(color)
+                    .frame(width: percent > 0 ? max(width * Self.fraction(percent), height) : 0)
+                if let marker {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Color.white.opacity(0.9))
+                        .frame(width: 3, height: height + 8)
+                        .offset(x: min(max(width * Self.fraction(marker) - 1.5, 0), width - 3))
+                }
+            }
+        }
+        .frame(height: height)
+        .animation(.easeOut(duration: 0.3), value: percent)
+    }
+}
+
+// MARK: - Quota card
+
+private struct QuotaCard: View {
     let title: String
     let limit: LimitDisplay
-    let showingResetAndProjection: Bool
 
     private var color: Color {
         guard let pace = limit.pace else { return .blue }
@@ -355,6 +386,14 @@ private struct KPIRow: View {
         return "Dans le rythme"
     }
 
+    /// Shorter badge used only when the card is too narrow for the full sentence.
+    private var compactRhythmText: String {
+        guard let pace = limit.pace else { return "?" }
+        if pace.delta > PaceCalculator.paceTolerance { return "+\(Int(pace.delta.rounded()))pts" }
+        if pace.delta < -PaceCalculator.paceTolerance { return "−\(Int(abs(pace.delta).rounded()))pts" }
+        return "OK"
+    }
+
     private var rhythmIcon: String {
         guard let pace = limit.pace else { return "questionmark.circle.fill" }
         if pace.delta > PaceCalculator.paceTolerance { return "arrow.up.circle.fill" }
@@ -362,7 +401,10 @@ private struct KPIRow: View {
         return "arrow.right.circle.fill"
     }
 
-    private let progressBarWidth: CGFloat = 110
+    /// Where usage will land at reset at the current pace (same figure as "Projection").
+    private var projectedPercent: Double? {
+        limit.pace?.projectedPercent
+    }
 
     private var projectionText: String {
         guard let pace = limit.pace else { return "—" }
@@ -376,89 +418,112 @@ private struct KPIRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 16) {
-            Text(title)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.gray)
-                .lineLimit(1)
-                .frame(width: KPIColumn.title, alignment: .leading)
-
-            HStack(spacing: 8) {
-                Text(limit.formattedPercent)
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .frame(width: 80, alignment: .leading)
-
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.1))
-                        .frame(width: progressBarWidth)
-                    Capsule()
-                        .fill(color)
-                        .frame(width: progressBarWidth * min(limit.percent / 100, 1))
+        DashboardCard {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    CardTitle(title)
+                    Spacer(minLength: 4)
+                    ViewThatFits(in: .horizontal) {
+                        rhythmBadge(rhythmText)
+                        rhythmBadge(compactRhythmText)
+                    }
                 }
-                .frame(width: progressBarWidth, height: 8)
-            }
-            .frame(width: KPIColumn.usage, alignment: .leading)
 
-            HStack(spacing: 5) {
-                Image(systemName: rhythmIcon)
-                Text(rhythmText)
-            }
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(color.opacity(0.15))
-            .clipShape(Capsule())
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(width: KPIColumn.rhythm, alignment: .leading)
-
-            if showingResetAndProjection {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    VStack(alignment: .center, spacing: 2) {
-                        Text(PaceCalculator.formatCountdown(limit.resetsAt, now: context.date))
-                            .font(.system(size: 24, weight: .bold, design: .monospaced))
+                HStack(alignment: .lastTextBaseline, spacing: 8) {
+                    Text(limit.formattedPercent)
+                        .font(.system(size: 48, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .minimumScaleFactor(0.6)
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        FieldLabel("Projection")
+                        Text(projectionText)
+                            .font(.system(size: 30, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.white)
+                            .minimumScaleFactor(0.6)
+                    }
+                }
+                .lineLimit(1)
+                .padding(.top, 2)
+
+                Meter(percent: limit.percent, color: color, marker: projectedPercent)
+                    .padding(.top, 6)
+                    .help("Trait blanc : où tu arriveras au reset si tu continues au même rythme (Projection).")
+
+                // Legend for the white tick, so it doesn't need a tooltip to be understood.
+                if let projectedPercent {
+                    HStack(spacing: 5) {
+                        Spacer(minLength: 0)
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(Color.white.opacity(0.9))
+                            .frame(width: 3, height: 11)
+                        Text(projectedPercent > 100 ? "projection au reset : au-delà de 100%" : "projection au reset")
+                            .font(.system(size: 12, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.5))
                             .lineLimit(1)
-                        Text(PaceCalculator.formatAbsoluteReset(limit.resetsAt))
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    .padding(.top, 6)
+                }
+
+                Spacer(minLength: 12)
+
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        FieldLabel("Reset")
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            Text(PaceCalculator.formatCountdown(limit.resetsAt, now: context.date))
+                                .font(.system(size: 24, weight: .bold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 1) {
+                        FieldLabel("Pause")
+                        Text(pauseText)
+                            .font(.system(size: 20, weight: .semibold, design: .rounded))
+                            .foregroundStyle(pauseText == "N/A" ? .white.opacity(0.4) : .orange)
                             .lineLimit(1)
                     }
                 }
-                .frame(width: KPIColumn.reset, alignment: .center)
 
-                Text(projectionText)
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+                Text(PaceCalculator.formatAbsoluteReset(limit.resetsAt))
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.6))
                     .lineLimit(1)
-                    .frame(width: KPIColumn.projection, alignment: .leading)
-
-                Text(pauseText)
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
-                    .foregroundStyle(pauseText == "N/A" ? .white.opacity(0.4) : .white)
-                    .lineLimit(1)
-                    .frame(width: KPIColumn.pause, alignment: .leading)
+                    .minimumScaleFactor(0.85)
+                    .truncationMode(.tail)
+                    .padding(.top, 2)
             }
-
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity)
-        .background(Color.white.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func rhythmBadge(_ text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: rhythmIcon)
+            Text(text)
+        }
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(color)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(color.opacity(0.15))
+        .clipShape(Capsule())
+        .lineLimit(1)
+        .fixedSize()
     }
 }
 
+// MARK: - Tokens card
 
 /// Live token footprint of the Claude Code sessions currently running on this machine.
-private struct TokenRow: View {
+private struct TokensCard: View {
     let snapshot: TokenUsageSnapshot
-    let showingResetAndProjection: Bool
 
     private var isIdle: Bool { snapshot.activeCount == 0 }
 
@@ -471,61 +536,37 @@ private struct TokenRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Tokens")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.gray)
-                Text(sessionsText)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(isIdle ? 0.3 : 0.5))
+        DashboardCard {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    CardTitle("Tokens")
+                    Spacer(minLength: 4)
+                    Text(sessionsText)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(isIdle ? 0.3 : 0.5))
+                        .lineLimit(1)
+                }
+
+                rateLine(icon: "arrow.down", tint: .blue, text: TokenMonitor.formatRate(snapshot.inputRate), caption: "in · moy. 60 s")
+                rateLine(icon: "arrow.up", tint: .purple, text: TokenMonitor.formatRate(snapshot.outputRate), caption: "out · moy. 60 s")
+
+                Spacer(minLength: 0)
+                cumulLine
             }
-            .lineLimit(1)
-            .frame(width: KPIColumn.title, alignment: .leading)
-
-            tokenFigure(
-                icon: "arrow.down",
-                tint: .blue,
-                text: TokenMonitor.formatRate(snapshot.inputRate),
-                caption: "in · moy. 60 s"
-            )
-            .frame(width: KPIColumn.usage, alignment: .leading)
-
-            tokenFigure(
-                icon: "arrow.up",
-                tint: .purple,
-                text: TokenMonitor.formatRate(snapshot.outputRate),
-                caption: "out · moy. 60 s"
-            )
-            .frame(width: KPIColumn.rhythm, alignment: .leading)
-
-            if showingResetAndProjection {
-                topSessionDetail
-                    .frame(width: KPIColumn.reset, alignment: .center)
-                Spacer().frame(width: KPIColumn.projection)
-                Spacer().frame(width: KPIColumn.pause)
-            }
-
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity)
-        .background(Color.white.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    private func tokenFigure(icon: String, tint: Color, text: String, caption: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(isIdle ? Color.white.opacity(0.25) : tint)
-                Text(isIdle ? "—" : text)
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(isIdle ? .white.opacity(0.35) : .white)
-            }
+    private func rateLine(icon: String, tint: Color, text: String, caption: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(isIdle ? Color.white.opacity(0.25) : tint)
+            Text(isIdle ? "—" : text)
+                .font(.system(size: 26, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(isIdle ? .white.opacity(0.35) : .white)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: 4)
             Text(caption)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.white.opacity(0.4))
@@ -534,118 +575,227 @@ private struct TokenRow: View {
     }
 
     @ViewBuilder
-    private var topSessionDetail: some View {
+    private var cumulLine: some View {
         if let top = snapshot.topSession {
-            VStack(spacing: 2) {
-                Text("↓ \(TokenMonitor.formatTokens(snapshot.contextTokens)) · ↑ \(TokenMonitor.formatTokens(snapshot.outputTokens))")
-                    .font(.system(size: 16, weight: .semibold))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("cumul ↓ \(TokenMonitor.formatTokens(snapshot.contextTokens)) · ↑ \(TokenMonitor.formatTokens(snapshot.outputTokens))")
                     .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.8))
-                    .lineLimit(1)
-                Text("cumul · \(top.project)")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.45))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .foregroundStyle(.white.opacity(0.5))
+                Text(top.project)
+                    .foregroundStyle(.white.opacity(0.4))
+                    .truncationMode(.middle)
             }
+            .font(.system(size: 13, weight: .medium))
+            .lineLimit(1)
             .help("Cumul contexte envoyé et tokens générés par les sessions actives — la plus active : \(top.project)")
         } else {
-            Text("—")
-                .font(.system(size: 16, weight: .medium))
+            Text("cumul —")
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white.opacity(0.3))
         }
     }
 }
 
-/// One machine metric (CPU, RAM, disk): a percentage, a gauge, a badge and a detail line.
-private struct SystemMetricRow: View {
-    let title: String
-    let subtitle: String
-    let percent: Double
-    /// Gauge turns orange from the first value, red from the second.
-    let thresholds: (warning: Double, critical: Double)
-    let badgeIcon: String
-    let badgeText: String
-    let detailText: String
-    let helpText: String
-    let showingResetAndProjection: Bool
+// MARK: - System card
 
-    private let progressBarWidth: CGFloat = 110
-
-    private var color: Color {
-        if percent >= thresholds.critical { return .red }
-        if percent >= thresholds.warning { return .orange }
-        return .green
-    }
+/// CPU, RAM and startup disk as a list of meters with aligned figures.
+private struct SystemCard: View {
+    let cpuPercent: Double?
+    let memory: MemorySnapshot?
+    let storage: StorageSnapshot?
 
     var body: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.gray)
-                Text(subtitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-            .lineLimit(1)
-            .frame(width: KPIColumn.title, alignment: .leading)
-
-            HStack(spacing: 8) {
-                Text("\(Int(percent.rounded()))%")
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .frame(width: 80, alignment: .leading)
-
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.1))
-                        .frame(width: progressBarWidth)
-                    Capsule()
-                        .fill(color)
-                        .frame(width: progressBarWidth * min(max(percent, 0) / 100, 1))
+        DashboardCard {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    CardTitle("Système")
+                    Spacer(minLength: 4)
+                    Text("\(ProcessInfo.processInfo.activeProcessorCount) cœurs")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
                 }
-                .frame(width: progressBarWidth, height: 8)
-                .animation(.easeOut(duration: 0.3), value: percent)
-            }
-            .frame(width: KPIColumn.usage, alignment: .leading)
 
-            HStack(spacing: 5) {
-                Image(systemName: badgeIcon)
-                Text(badgeText)
-            }
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(color.opacity(0.15))
-            .clipShape(Capsule())
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(width: KPIColumn.rhythm, alignment: .leading)
+                meterRow(
+                    "CPU", percent: cpuPercent, thresholds: (60, 85),
+                    help: "Part de tous les cœurs occupée sur les 2 dernières secondes"
+                )
+                meterRow(
+                    "RAM", percent: memory?.usedPercent, thresholds: (75, 90),
+                    help: memory.map {
+                        "Mémoire utilisée : \(MemorySnapshot.formatBytes($0.usedBytes)) sur \(MemorySnapshot.formatBytes($0.totalBytes)) (apps + système + compressée)"
+                    } ?? "Mémoire vive"
+                )
+                meterRow(
+                    "Disque", percent: storage?.usedPercent, thresholds: (75, 90),
+                    help: storage.map {
+                        "Disque système : \(StorageSnapshot.formatBytes($0.usedBytes)) utilisés sur \(StorageSnapshot.formatBytes($0.totalBytes))"
+                    } ?? "Disque système"
+                )
 
-            if showingResetAndProjection {
+                Spacer(minLength: 0)
                 Text(detailText)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
                     .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(0.5))
                     .lineLimit(1)
-                    .frame(width: KPIColumn.reset, alignment: .center)
-                Spacer().frame(width: KPIColumn.projection)
-                Spacer().frame(width: KPIColumn.pause)
+                    .minimumScaleFactor(0.8)
             }
-
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity)
-        .background(Color.white.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .help(helpText)
+    }
+
+    private var detailText: String {
+        var parts: [String] = []
+        if let memory {
+            parts.append("RAM \(MemorySnapshot.formatBytes(memory.usedBytes)) / \(MemorySnapshot.formatBytes(memory.totalBytes))")
+        }
+        if let storage {
+            parts.append("\(StorageSnapshot.formatBytes(storage.availableBytes)) libres")
+        }
+        return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+    }
+
+    private func meterRow(_ label: String, percent: Double?, thresholds: (warning: Double, critical: Double), help: String) -> some View {
+        let color: Color = {
+            guard let percent else { return .gray }
+            if percent >= thresholds.critical { return .red }
+            if percent >= thresholds.warning { return .orange }
+            return .green
+        }()
+
+        return HStack(spacing: 10) {
+            Text(label)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.gray)
+                .frame(width: 54, alignment: .leading)
+            Meter(percent: percent ?? 0, color: color, height: 8)
+            Text(percent.map { "\(Int($0.rounded()))%" } ?? "—")
+                .font(.system(size: 18, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .frame(width: 48, alignment: .trailing)
+        }
+        .lineLimit(1)
+        .help(help)
     }
 }
+
+// MARK: - Health-check summary card
+
+private struct SiteEntry: Identifiable {
+    let url: String
+    let name: String
+    let status: MonitoredURLStatus?
+
+    var id: String { url }
+}
+
+/// At-a-glance status of every monitored site; a click opens the detailed list.
+private struct SitesCard: View {
+    let sites: [SiteEntry]
+    let openList: () -> Void
+
+    private var downSites: [SiteEntry] { sites.filter { $0.status?.isDown == true } }
+    private var upCount: Int { sites.filter { $0.status?.isDown == false }.count }
+    private var lastCheck: Date? { sites.compactMap { $0.status?.lastCheck }.max() }
+
+    var body: some View {
+        Button(action: openList) {
+            DashboardCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        CardTitle("Health checks")
+                        Spacer(minLength: 4)
+                        if !sites.isEmpty {
+                            HStack(spacing: 3) {
+                                Text("Liste")
+                                Image(systemName: "chevron.right")
+                            }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.5))
+                        }
+                    }
+
+                    summaryLine
+
+                    if !sites.isEmpty {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 11, maximum: 11), spacing: 6)], alignment: .leading, spacing: 6) {
+                            ForEach(sites) { site in
+                                Circle()
+                                    .fill(dotColor(site.status))
+                                    .frame(width: 11, height: 11)
+                                    .help(site.name)
+                            }
+                        }
+                    }
+
+                    Spacer(minLength: 0)
+                    footerLine
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(sites.isEmpty)
+        .help(sites.isEmpty ? "Aucun site surveillé" : "Afficher la liste des health checks")
+    }
+
+    @ViewBuilder
+    private var summaryLine: some View {
+        // Status = colored icon + plain text label, never color alone.
+        Group {
+            if sites.isEmpty {
+                statusLabel("Aucun site surveillé", icon: "minus.circle", tint: .gray)
+                    .opacity(0.6)
+            } else if !downSites.isEmpty {
+                statusLabel(downSites.count == 1 ? "1 site en panne" : "\(downSites.count) sites en panne", icon: "xmark.octagon.fill", tint: .red)
+            } else if upCount < sites.count {
+                statusLabel("Vérification…", icon: "clock", tint: .gray)
+            } else {
+                statusLabel("\(upCount)/\(sites.count) en ligne", icon: "checkmark.circle.fill", tint: .green)
+            }
+        }
+        .font(.system(size: 20, weight: .semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+    }
+
+    @ViewBuilder
+    private var footerLine: some View {
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            Group {
+                if let first = downSites.first {
+                    let since = first.status?.downSince.map { " · depuis \(durationText(since: $0, now: context.date))" } ?? ""
+                    let more = downSites.count > 1 ? " +\(downSites.count - 1)" : ""
+                    Text("\(first.name)\(since)\(more)")
+                        .foregroundStyle(.red.opacity(0.9))
+                } else if let lastCheck {
+                    Text("Vérifiés \(relativeTimeText(since: lastCheck, now: context.date))")
+                        .foregroundStyle(.white.opacity(0.5))
+                } else {
+                    Text(" ")
+                }
+            }
+            .font(.system(size: 13, weight: .medium))
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+    }
+
+    private func statusLabel(_ text: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon).foregroundStyle(tint)
+            Text(text).foregroundStyle(.white)
+        }
+    }
+
+    private func dotColor(_ status: MonitoredURLStatus?) -> Color {
+        guard let status else { return .gray }
+        return status.isDown ? .red : .green
+    }
+}
+
+// MARK: - Health-check list row
 
 private struct URLStatusRow: View {
     let url: String
@@ -692,7 +842,7 @@ private struct URLStatusRow: View {
 
                         Spacer()
 
-                        Text(Self.relativeText(since: lastCheck, now: context.date))
+                        Text(relativeTimeText(since: lastCheck, now: context.date))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.6))
                     }
@@ -707,31 +857,33 @@ private struct URLStatusRow: View {
         }
     }
 
-    private static func relativeText(since date: Date, now: Date) -> String {
-        let seconds = Int(now.timeIntervalSince(date))
-        if seconds < 60 { return "il y a \(seconds)s" }
-        let minutes = seconds / 60
-        if minutes < 60 { return "il y a \(minutes) min" }
-        let hours = minutes / 60
-        return "il y a \(hours) h"
-    }
-
     private func downSinceHelpText(now: Date) -> String {
         guard status?.isDown == true else { return "En ligne" }
         guard let downSince = status?.downSince else { return "Hors ligne" }
-        return "Hors ligne depuis \(Self.durationText(since: downSince, now: now))"
+        return "Hors ligne depuis \(durationText(since: downSince, now: now))"
     }
+}
 
-    private static func durationText(since date: Date, now: Date) -> String {
-        let seconds = Int(now.timeIntervalSince(date))
-        if seconds < 60 { return "\(seconds) s" }
-        let minutes = seconds / 60
-        if minutes < 60 { return "\(minutes) min" }
-        let hours = minutes / 60
-        if hours < 24 { return "\(hours) h" }
-        let days = hours / 24
-        let remainingHours = hours % 24
-        if remainingHours == 0 { return "\(days) j" }
-        return "\(days) j \(remainingHours) h"
-    }
+// MARK: - Time formatting
+
+private func relativeTimeText(since date: Date, now: Date) -> String {
+    let seconds = max(Int(now.timeIntervalSince(date)), 0)
+    if seconds < 60 { return "il y a \(seconds)s" }
+    let minutes = seconds / 60
+    if minutes < 60 { return "il y a \(minutes) min" }
+    let hours = minutes / 60
+    return "il y a \(hours) h"
+}
+
+private func durationText(since date: Date, now: Date) -> String {
+    let seconds = max(Int(now.timeIntervalSince(date)), 0)
+    if seconds < 60 { return "\(seconds) s" }
+    let minutes = seconds / 60
+    if minutes < 60 { return "\(minutes) min" }
+    let hours = minutes / 60
+    if hours < 24 { return "\(hours) h" }
+    let days = hours / 24
+    let remainingHours = hours % 24
+    if remainingHours == 0 { return "\(days) j" }
+    return "\(days) j \(remainingHours) h"
 }

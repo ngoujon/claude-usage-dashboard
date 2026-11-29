@@ -12,9 +12,21 @@ struct StorageSnapshot: Sendable {
         return Double(usedBytes) / Double(totalBytes) * 100
     }
 
+    /// Decimal gigabytes, like Finder.
     static func formatBytes(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        formatGigabytes(bytes, unit: 1_000_000_000)
     }
+}
+
+/// "12,6 Go" — French decimal comma and unit, whatever the system language.
+private func formatGigabytes(_ bytes: Int64, unit: Double) -> String {
+    let value = Double(bytes) / unit
+    let formatter = NumberFormatter()
+    formatter.locale = Locale(identifier: "fr_FR")
+    formatter.numberStyle = .decimal
+    formatter.minimumFractionDigits = 0
+    formatter.maximumFractionDigits = value >= 100 ? 0 : 1
+    return "\(formatter.string(from: NSNumber(value: value)) ?? String(value)) Go"
 }
 
 /// RAM in use, counted like Activity Monitor's "Memory Used" (app + wired + compressed).
@@ -27,8 +39,9 @@ struct MemorySnapshot: Sendable {
         return min(Double(usedBytes) / Double(totalBytes) * 100, 100)
     }
 
+    /// Binary gigabytes, like Activity Monitor (16 Go of RAM, not 17,2).
     static func formatBytes(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .memory)
+        formatGigabytes(bytes, unit: 1_073_741_824)
     }
 }
 
